@@ -1606,7 +1606,7 @@
     showHeld(q, a);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
-        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=30", badge: "./icon-192.png?v=30" };
+        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=31", badge: "./icon-192.png?v=31" };
         if (navigator.serviceWorker && navigator.serviceWorker.ready) {
           navigator.serviceWorker.ready.then((reg) => reg.showNotification("You held the line.", opts)).catch(() => {});
         }
@@ -1823,7 +1823,7 @@
   function swNotify(title, opts) {
     try {
       if (!("Notification" in window) || Notification.permission !== "granted" || !navigator.serviceWorker) return;
-      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=30", badge: "./icon-192.png?v=30" }, opts))).catch(() => {});
+      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=31", badge: "./icon-192.png?v=31" }, opts))).catch(() => {});
     } catch (_) {}
   }
   function ciSchedule() {
@@ -1839,7 +1839,7 @@
           if (!c.enabled[k.id]) return;
           const ts = base.getTime() + dd * 86400000 + hm(c.times[k.id]) * 60000;
           if (ts <= Date.now() + 30000) return;
-          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=30", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
+          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=31", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
         });
       }).catch(() => {});
     } catch (_) {}
@@ -2529,13 +2529,15 @@
         tones: v2 ? p.tones !== false : true,
         music: v2 ? p.music !== false : true,
         voice: v2 ? !!p.voice : false,
+        guide: p.guide !== false, // calm male guide voice (pre-recorded clips), on by default
+        guideVol: brNum(p.guideVol, 0.85),
         haptics: v2 ? p.haptics !== false : true,
         musicVol: brNum(p.musicVol, 0.7),
         cueVol: brNum(p.cueVol, 0.8),
         where: p.where === "outside" ? "outside" : "sauna",
         ease: !!p.ease,
       };
-    } catch { return { v: 2, tones: true, music: true, voice: false, haptics: true, musicVol: 0.7, cueVol: 0.8, where: "sauna", ease: false }; }
+    } catch { return { v: 2, tones: true, music: true, voice: false, guide: true, guideVol: 0.85, haptics: true, musicVol: 0.7, cueVol: 0.8, where: "sauna", ease: false }; }
   }
   function brSavePrefs(p) { try { localStorage.setItem(BR_PREF_KEY, JSON.stringify(p)); } catch (_) {} }
   function brBolt() { try { const b = JSON.parse(localStorage.getItem(BR_BOLT_KEY) || "[]"); return Array.isArray(b) ? b : []; } catch { return []; } }
@@ -2710,7 +2712,7 @@
       const t = ctx.currentTime, srcs = [];
       const master = ctx.createGain(); master.gain.setValueAtTime(0.0001, t); master.gain.linearRampToValueAtTime(brAmbLevel(), t + 2.2);
       const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 1800; lp.Q.value = 0.5;
-      lp.connect(master); master.connect(ctx.destination);
+      lp.connect(master); master.connect(brDuckNode(ctx));
       const lfo = (rate, depth, param, phase) => {
         const o = ctx.createOscillator(), g = ctx.createGain();
         o.type = "sine"; o.frequency.value = rate; g.gain.value = depth;
@@ -2834,12 +2836,182 @@
   }
   // Rebuild when missing or when the audio clock has drifted from the wall clock (e.g. after an interruption).
   function brSchedCheck() {
+    try { brGuideCheck(); } catch (_) {}
     if (!brArmed || !brSessionLive() || !brPrefs().tones) { if (brSched) brSchedClear(); return; }
     const ctx = audioCtx;
     if (!ctx || ctx.state !== "running") return;
     if (!brSched || brSched.ctx !== ctx) return brSchedBuild();
     const drift = (ctx.currentTime - brSched.anchorCtx) - (brElapsed() - brSched.anchorEl) / 1000;
     if (Math.abs(drift) > 0.15) brSchedBuild();
+  }
+
+  // ---- guide voice (Aeolus) ----
+  // A calm, pre-recorded male voice (Piper "joe" voice, generated offline into ./voice/*.mp3).
+  // Clips are decoded into AudioBuffers and scheduled on the SAME AudioContext clock as the breath tones, so they
+  // mix with the user's music (ambient audio session, no media element, no Now Playing) and keep going when the
+  // app is backgrounded, exactly like the tones and ambient bed. Never speechSynthesis for this.
+  const BR_GUIDE_MIND = ["mind1", "mind2", "mind3", "mind4", "mind5", "mind6", "mind7", "mind8", "mind9", "mind10", "mind11", "mind12", "mind13", "mind14"];
+  const BR_GUIDE_IDS = ["open1", "open2", "open_easy", "sauna1", "sauna2", "set1", "set2", "set3", "m_t1", "m_t2", "m_t3", "m_t4", "m_t5a", "m_t5b", "m_gen", "m_hold",
+    "cool1", "cool_easy", "cool2", "cool3", "close", "test"].concat(BR_GUIDE_MIND);
+  const brGuideBufs = {};
+  let brGuideLoading = null, brGuideLoadedAt = 0, brGuideSched = null, brGuidePlayed = { id: "", set: {} }, brDuck = null;
+  function brGuideGain() { const v = brNum(brPrefs().guideVol, 0.85); return 1.1 * v * v; }
+  // Ambient bed runs through this node so the voice can gently duck it (scheduled on the audio clock, no JS timers).
+  function brDuckNode(ctx) {
+    if (!brDuck || brDuck.context !== ctx) { brDuck = ctx.createGain(); brDuck.gain.value = 1; brDuck.connect(ctx.destination); }
+    return brDuck;
+  }
+  function brGuideLoad() {
+    if (brGuideLoading) return brGuideLoading;
+    const ctx = audioCtx;
+    const need = BR_GUIDE_IDS.filter((id) => !brGuideBufs[id]);
+    if (!ctx || !need.length) return Promise.resolve();
+    if (brGuideLoadedAt && Date.now() - brGuideLoadedAt < 20000) return Promise.resolve(); // don't hammer when offline
+    const dec = (ab) => new Promise((res, rej) => { try { const pr = ctx.decodeAudioData(ab, res, rej); if (pr && pr.catch) pr.catch(rej); } catch (e) { rej(e); } });
+    brGuideLoading = Promise.all(need.map((id) => fetch(`./voice/${id}.mp3`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))).then(dec).then((b) => { brGuideBufs[id] = b; }).catch(() => {})))
+      .then(() => { brGuideLoading = null; brGuideLoadedAt = Date.now(); try { if (brArmed && brSessionLive() && brPrefs().guide) brGuideBuild(); } catch (_) {} });
+    return brGuideLoading;
+  }
+  function brHash(str) { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return Math.abs(h); }
+  // The script for one run: [{ el (ms into session), id }]. Short phrases, spaced out, never on every breath.
+  function brGuidePlan(r) {
+    const plan = [], segs = r.segs || [], last = segs.length - 1;
+    const sauna = !!r.sauna && brPrefs().where !== "outside";
+    let mi = brHash(r.id || "x") % BR_GUIDE_MIND.length, start = 0;
+    const mind = () => BR_GUIDE_MIND[mi++ % BR_GUIDE_MIND.length];
+    const holdy = (pat) => !!(pat && pat.some((x) => x.ph === "hold" || x.ph === "top"));
+    segs.forEach((g, i) => {
+      const end = start + g.sec * 1000, q = [];
+      const isMain = /^main/i.test(g.label) || (i > 0 && i < last);
+      let gap;
+      if (i === 0) {
+        q.push(g.pat ? "open1" : "open_easy", "open2");
+        if (sauna) q.push("sauna1");
+        q.push("set1", "set3", "set2");
+        gap = segs.length === 1 ? 50000 : 35000;
+      } else if (isMain) {
+        let intro = "m_gen";
+        if (holdy(g.pat)) intro = "m_hold";
+        else if (r.kind === "tier") intro = r.tier === 5 ? (/long/i.test(g.label) ? "m_t5b" : "m_t5a") : r.tier === 4 && brPat(g.pat) === "5/5" ? "m_t3" : ["m_t1", "m_t2", "m_t3", "m_t4"][r.tier - 1] || "m_gen";
+        q.push(intro, mind());
+        if (sauna && !plan.some((x) => x.id === "sauna2")) q.push("sauna2");
+        gap = 55000;
+      } else {
+        q.push(g.pat ? "cool1" : "cool_easy", "cool2");
+        gap = 45000;
+      }
+      const slots = [];
+      for (let t = start + 2000; t <= end - 25000; t += gap) slots.push(t);
+      if (!slots.length && g.sec >= 20) slots.push(start + 2000);
+      if (i === last) {
+        while (slots.length && slots[slots.length - 1] > end - 50000) slots.pop();
+        slots.push(Math.max(start + 2000, end - 45000));
+      }
+      slots.forEach((t, k) => {
+        let id = q.length ? q.shift() : mind();
+        if (i === last && k === slots.length - 1) id = "cool3";
+        plan.push({ el: t, id, seg: i });
+      });
+      if (i === last) plan.push({ el: end - 14000, id: "close", seg: i, exact: true });
+      start = end;
+    });
+    return plan;
+  }
+  // Start lines just after an exhale begins (when the pattern has one), so the voice rides the calm half of the breath.
+  function brGuideSnap(r, el, seg) {
+    const st0 = brStatus(r, el);
+    if (!st0 || !st0.pat || st0.i !== seg) return el;
+    for (let t = el; t < el + 14000; t += 100) {
+      const st = brStatus(r, t);
+      if (!st || st.i !== seg) break;
+      if (st.ph.ph === "out" && st.ph.f < 0.05) return t + 250;
+    }
+    return el;
+  }
+  // soft = re-sync (let a line that is already speaking finish); otherwise fade out now (mute, pause, end).
+  function brGuideClear(soft) {
+    const sc = brGuideSched;
+    brGuideSched = null;
+    if (!sc) return 0;
+    let until = 0;
+    try {
+      const now = sc.ctx.currentTime;
+      sc.items.forEach((x) => {
+        if (x.t > now + 0.02) { try { x.src.stop(); } catch (_) {} try { x.src.disconnect(); } catch (_) {} if (brGuidePlayed.id === sc.runId) delete brGuidePlayed.set[x.key]; }
+        else if (x.t + x.d > now) until = Math.max(until, x.t + x.d);
+      });
+      const duck = brDuck && brDuck.context === sc.ctx ? brDuck : null;
+      if (duck) duck.gain.cancelScheduledValues(now);
+      if (soft && until) {
+        if (duck) { duck.gain.setTargetAtTime(0.55, now, 0.1); duck.gain.setTargetAtTime(1, until, 0.6); }
+        setTimeout(() => { try { sc.bus.disconnect(); } catch (_) {} }, (until - now) * 1000 + 800);
+      } else {
+        until = 0;
+        sc.bus.gain.cancelScheduledValues(now); sc.bus.gain.setTargetAtTime(0.0001, now, 0.25);
+        if (duck) duck.gain.setTargetAtTime(1, now, 0.3);
+        setTimeout(() => { try { sc.bus.disconnect(); } catch (_) {} }, 2500);
+      }
+    } catch (_) {}
+    return until;
+  }
+  function brGuideBuild() {
+    const speakingUntil = brGuideClear(true);
+    const ctx = audioCtx;
+    if (!brArmed || !brSessionLive() || !ctx || ctx.state !== "running" || !brPrefs().guide) return;
+    if (BR_GUIDE_IDS.some((id) => !brGuideBufs[id])) brGuideLoad();
+    if (brGuideLoading || !Object.keys(brGuideBufs).length) return; // still loading; brGuideLoad() rebuilds when done
+    try {
+      if (brGuidePlayed.id !== brRun.id) brGuidePlayed = { id: brRun.id, set: {} };
+      const bus = ctx.createGain(); bus.gain.value = brGuideGain(); bus.connect(ctx.destination);
+      const duck = brDuckNode(ctx);
+      const elNow = brElapsed(), ctxNow = ctx.currentTime, total = BR_TOTAL * 1000;
+      const sc = { ctx, bus, items: [], anchorCtx: ctxNow, anchorEl: elNow, runId: brRun.id };
+      let busyUntil = Math.max(ctxNow + 0.05, speakingUntil || 0);
+      brGuidePlan(brRun).forEach((x, n) => {
+        const key = n + ":" + x.id, buf = brGuideBufs[x.id];
+        if (!buf || brGuidePlayed.set[key]) return;
+        const el = x.exact ? x.el : brGuideSnap(brRun, x.el, x.seg);
+        if (el < elNow - 6000) return;                 // long past: skip (no catch-up storm after a gap)
+        if (el + buf.duration * 1000 > total) return;  // never run past the closing chime
+        let t = ctxNow + (el - elNow) / 1000;
+        t = Math.max(t, busyUntil + 0.4, ctxNow + 0.12);
+        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(bus); src.start(t);
+        busyUntil = t + buf.duration;
+        try { duck.gain.setTargetAtTime(0.55, Math.max(ctxNow, t - 0.3), 0.15); duck.gain.setTargetAtTime(1, t + buf.duration, 0.6); } catch (_) {}
+        brGuidePlayed.set[key] = 1;
+        sc.items.push({ t, d: buf.duration, src, key });
+      });
+      brGuideSched = sc;
+    } catch (_) { brGuideSched = null; }
+  }
+  function brGuideCheck() {
+    if (!brArmed || !brSessionLive() || !brPrefs().guide) { if (brGuideSched) brGuideClear(); return; }
+    const ctx = audioCtx;
+    if (!ctx || ctx.state !== "running") return;
+    if (!brGuideSched || brGuideSched.ctx !== ctx || brGuideSched.runId !== brRun.id) return brGuideBuild();
+    const drift = (ctx.currentTime - brGuideSched.anchorCtx) - (brElapsed() - brGuideSched.anchorEl) / 1000;
+    if (Math.abs(drift) > 0.25) brGuideBuild();
+  }
+  function brGuideTest() {
+    const ctx = audioCtx;
+    if (!ctx) return;
+    const play = () => {
+      const b = brGuideBufs.test;
+      if (!b || !audioCtx) return;
+      try { const g = audioCtx.createGain(); g.gain.value = Math.max(brGuideGain(), 0.3); g.connect(audioCtx.destination); const s = audioCtx.createBufferSource(); s.buffer = b; s.connect(g); s.start(audioCtx.currentTime + 3.6); } catch (_) {}
+    };
+    if (brGuideBufs.test) play(); else { const pr = brGuideLoad(); if (pr && pr.then) pr.then(play); }
+  }
+  function brGuideBtnSync() {
+    const on = brPrefs().guide;
+    document.querySelectorAll("[data-br-guide]").forEach((b) => { b.textContent = "Guide voice · " + (on ? "On" : "Off"); b.setAttribute("aria-pressed", on ? "true" : "false"); b.classList.toggle("on", on); });
+  }
+  function brSetGuide(on) {
+    const p = brPrefs(); p.guide = !!on; brSavePrefs(p);
+    document.querySelectorAll('[data-br-pref="guide"]').forEach((x) => { x.checked = !!on; });
+    if (on && brSessionLive() && brArmed) { ensureAudio(); brGuideLoad(); brGuideCheck(); }
+    else brGuideClear();
+    brGuideBtnSync(); brSndState();
   }
   const BR_SAY = { in: "Breathe in", top: "A little more", hold: "Hold", out: "Breathe out" };
   function brCueFx(phObj) {
@@ -2884,18 +3056,19 @@
     if (audioCtx && audioCtx.state !== "running" && brBadSince && Date.now() - brBadSince > 3000) brRebuildCtx(); // fresh context inside the Start tap
     const pr = ensureAudio();
     brAmbStart();
-    if (pr && pr.then) pr.then(() => { if (brPrefs().music) brAmbStart(); setTimeout(brSchedCheck, 50); }).catch(() => {});
+    if (brPrefs().guide) brGuideLoad();
+    if (pr && pr.then) pr.then(() => { if (brPrefs().music) brAmbStart(); if (brPrefs().guide) brGuideLoad(); setTimeout(brSchedCheck, 50); }).catch(() => {});
     setTimeout(brSchedCheck, 50);
     brWatchStart();
   }
   function brWatchStop() { if (brWatch) { clearInterval(brWatch); brWatch = 0; } }
-  function brAudioPause() { brWatchStop(); brSchedClear(); brAmbStop(1.2); try { if (brCanSpeak()) speechSynthesis.cancel(); } catch (_) {} setTimeout(() => { if (!brAmb) brMediaOff(); }, 1500); }
-  function brAudioEnd(fade) { brWatchStop(); brArmed = false; brSchedClear(0.6); brAmbStop(fade || 2); setTimeout(() => { try { if (brCanSpeak() && !brArmed) speechSynthesis.cancel(); } catch (_) {} if (!brAmb) brMediaOff(); }, (fade || 2) * 1000 + 1500); }
+  function brAudioPause() { brWatchStop(); brSchedClear(); brGuideClear(); brAmbStop(1.2); try { if (brCanSpeak()) speechSynthesis.cancel(); } catch (_) {} setTimeout(() => { if (!brAmb) brMediaOff(); }, 1500); }
+  function brAudioEnd(fade) { brWatchStop(); brArmed = false; brSchedClear(0.6); brGuideClear(); brAmbStop(fade || 2); setTimeout(() => { try { if (brCanSpeak() && !brArmed) speechSynthesis.cancel(); } catch (_) {} if (!brAmb) brMediaOff(); }, (fade || 2) * 1000 + 1500); }
   // A context that stays suspended/interrupted after lock, a call or speech can be wedged for good. Inside a tap, replace it.
   function brRebuildCtx() {
     const old = audioCtx;
     try { if (brAmb) { const a = brAmb; brAmb = null; a.srcs.forEach((x) => { try { x.stop(); } catch (_) {} }); } } catch (_) { brAmb = null; }
-    brSchedClear();
+    brSchedClear(); brGuideClear(); brDuck = null;
     audioCtx = null; brBadSince = 0; brResumeBusy = false;
     try { if (old) { old.onstatechange = null; const c = old.close(); if (c && c.catch) c.catch(() => {}); } } catch (_) {}
     ensureAudio();
@@ -2926,11 +3099,12 @@
     const play = () => {
       const p = brPrefs(), v = Math.max(brCueGain(), 0.12);
       brTone(392, 523.25, 1.4, v); brTone(440, 440, 0.6, v * 0.6, 1.6); brTone(523.25, 392, 1.4, v, 2.4);
+      if (p.guide) brGuideTest();
       if (p.voice) brSpeak("Breathe in", true);
     };
     if (pr && pr.then) pr.then(play).catch(() => play());
     else play();
-    if (!brSessionLive()) setTimeout(brMediaOff, 4500);
+    if (!brSessionLive()) setTimeout(brMediaOff, brPrefs().guide ? 8000 : 4500);
     setTimeout(() => toast(audioCtx && audioCtx.state === "running" ? "Test played. If silent: raise media volume with the side buttons." : "Audio is blocked. Tap Test sound again."), 300);
   }
   function brOnPref(el) {
@@ -2940,6 +3114,7 @@
     if (el.checked && live && brArmed) ensureAudio();
     if (k === "music" && live) { if (el.checked) { brMediaOn(); brAmbStart(); } else brAmbStop(1); }
     if (k === "tones") { if (el.checked && live && brArmed) brSchedCheck(); else brSchedClear(); }
+    if (k === "guide") { if (el.checked && live && brArmed) { brGuideLoad(); brGuideCheck(); } else brGuideClear(); brGuideBtnSync(); }
     if (k === "voice" && !el.checked) { try { if (brCanSpeak()) speechSynthesis.cancel(); } catch (_) {} }
     if (k === "haptics" && el.checked) vibrate(30);
     document.querySelectorAll(`[data-br-pref="${k}"]`).forEach((x) => { x.checked = el.checked; });
@@ -2948,6 +3123,7 @@
   function brOnVol(el) {
     const p = brPrefs(); p[el.dataset.brVol] = Math.max(0, Math.min(1, parseFloat(el.value) / 100)); brSavePrefs(p);
     document.querySelectorAll(`[data-br-vol="${el.dataset.brVol}"]`).forEach((x) => { if (x !== el) x.value = el.value; });
+    if (el.dataset.brVol === "guideVol" && brGuideSched && audioCtx) { try { brGuideSched.bus.gain.setTargetAtTime(brGuideGain(), audioCtx.currentTime, 0.05); } catch (_) {} }
     if (el.dataset.brVol === "cueVol" && brSched && audioCtx) { try { brSched.bus.gain.setTargetAtTime(brCueGain(), audioCtx.currentTime, 0.05); } catch (_) {} }
     if (brAmb && audioCtx) { try { brAmb.master.gain.cancelScheduledValues(audioCtx.currentTime); brAmb.master.gain.setTargetAtTime(Math.max(0.0001, brAmbLevel()), audioCtx.currentTime, 0.05); } catch (_) {} }
   }
@@ -2959,7 +3135,9 @@
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.musicVol * 100)}" data-br-vol="musicVol" aria-label="Music volume">
         <label class="br-check"><input type="checkbox" data-br-pref="tones"${pr.tones ? " checked" : ""}> Breath tones (rise · level · fall)</label>
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.cueVol * 100)}" data-br-vol="cueVol" aria-label="Cue volume">
-        <label class="br-check"><input type="checkbox" data-br-pref="voice"${pr.voice ? " checked" : ""}${say ? "" : " disabled"}> Spoken cues (&ldquo;Breathe in&rdquo;, &ldquo;Hold&rdquo;, &ldquo;Breathe out&rdquo;)</label>
+        <label class="br-check"><input type="checkbox" data-br-pref="guide"${pr.guide ? " checked" : ""}> Guide voice (calm male voice, mixes with your music)</label>
+        <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.guideVol * 100)}" data-br-vol="guideVol" aria-label="Guide voice volume">
+        <label class="br-check"><input type="checkbox" data-br-pref="voice"${pr.voice ? " checked" : ""}${say ? "" : " disabled"}> Spoken counts (device voice; can pause music on iPhone)</label>
         <label class="br-check"><input type="checkbox" data-br-pref="haptics"${pr.haptics && hap ? " checked" : ""}${hap ? "" : " disabled"}> Haptic pulse${hap ? "" : " (not available on this device)"}</label>
         <button type="button" class="mt-btn br-test" data-br-test>Test sound</button>
         <p class="br-note">Sound is the main cue. iPhone web apps can't vibrate, so haptics work on Android only. Turn up media volume with the side buttons (that's separate from ringer volume). If voice plays but music doesn't, tap Test sound.</p>
@@ -2968,7 +3146,7 @@
   function brSndState() {
     const el = document.getElementById("br-snd-state");
     if (!el) return;
-    const p = brPrefs(), any = p.music || p.tones || p.voice;
+    const p = brPrefs(), any = p.music || p.tones || p.voice || p.guide;
     let s;
     if (!any) s = "Sound off";
     else if (!(window.AudioContext || window.webkitAudioContext)) s = "Audio isn't supported in this browser";
@@ -3018,7 +3196,7 @@
   }
   function brEase() {
     if (!brRun || brRun.done || brRun.easeAt != null) return;
-    brRun.easeAt = brElapsed(); brPersistRun(); brSchedBuild(); brPaint(); toast("Eased to 5/5. Same session, still counts.");
+    brRun.easeAt = brElapsed(); brPersistRun(); brSchedBuild(); brGuideBuild(); brPaint(); toast("Eased to 5/5. Same session, still counts.");
   }
   function brEnd() {
     if (!brRun) return;
@@ -3354,6 +3532,7 @@
           else if (k === "back") { brResult = null; openBreath(); }
           return;
         }
+        if (e.target.closest("[data-br-guide]")) { brSetGuide(!brPrefs().guide); return; }
         const r = e.target.closest("[data-br-rate]");
         if (r) brRate(r.dataset.brRate);
       });
@@ -3400,6 +3579,7 @@
             <button type="button" class="btn-heavy mt-go" data-br-run="pause" id="br-pause">Pause</button>
           </div>
           <button type="button" class="mt-btn br-ease" data-br-run="ease" id="br-ease" hidden>Ease to 5/5</button>
+          <button type="button" class="mt-btn br-guide-btn${pr.guide ? " on" : ""}" data-br-guide aria-pressed="${pr.guide ? "true" : "false"}">Guide voice · ${pr.guide ? "On" : "Off"}</button>
           <div class="br-snd-state" id="br-snd-state" aria-live="off"></div>
           <details class="br-sound-wrap"><summary>Sound &amp; voice</summary>${brSoundHtml(pr)}</details>
           <p class="br-safety">${esc(BR_SAFETY)} 15:00 is a ceiling, not a target.</p>
