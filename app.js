@@ -1606,7 +1606,7 @@
     showHeld(q, a);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
-        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=32", badge: "./icon-192.png?v=32" };
+        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=33", badge: "./icon-192.png?v=33" };
         if (navigator.serviceWorker && navigator.serviceWorker.ready) {
           navigator.serviceWorker.ready.then((reg) => reg.showNotification("You held the line.", opts)).catch(() => {});
         }
@@ -1823,7 +1823,7 @@
   function swNotify(title, opts) {
     try {
       if (!("Notification" in window) || Notification.permission !== "granted" || !navigator.serviceWorker) return;
-      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=32", badge: "./icon-192.png?v=32" }, opts))).catch(() => {});
+      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=33", badge: "./icon-192.png?v=33" }, opts))).catch(() => {});
     } catch (_) {}
   }
   function ciSchedule() {
@@ -1839,7 +1839,7 @@
           if (!c.enabled[k.id]) return;
           const ts = base.getTime() + dd * 86400000 + hm(c.times[k.id]) * 60000;
           if (ts <= Date.now() + 30000) return;
-          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=32", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
+          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=33", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
         });
       }).catch(() => {});
     } catch (_) {}
@@ -2633,7 +2633,7 @@
   }
   // No silent <audio> keep-alive and no Media Session: those claim Now Playing on iOS and stop the user's music.
   function brMediaOn() { audioAmbient(); }
-  function brMediaOff() { audioAmbient(); if (!brSessionLive()) audioSuspend(); }
+  function brMediaOff() { audioAmbient(); if (!brSessionLive() && !(typeof brGuideBusy === "function" && brGuideBusy())) audioSuspend(); }
   let brSpeakGen = 0, brResumeBusy = false, brResumeAt = 0;
   function brAmbDuck(on) {
     if (!brAmb || !audioCtx) return;
@@ -2856,6 +2856,9 @@
   const brGuideBufs = {};
   let brGuideState = "idle", brGuideErr = ""; // idle | loading | ready | error (shown in the session UI)
   const BR_GUIDE_FIRST = ["test", "open1", "open_easy", "open2"]; // decoded first so the session opens with a voice line fast
+  let brGuideHoldUntil = 0; const brGuidePending = {};
+  // A guide preview is waiting for its clip or still speaking: never suspend the context under it.
+  function brGuideBusy() { return Date.now() < brGuideHoldUntil; }
   let brGuideLoading = null, brGuideLoadedAt = 0, brGuideSched = null, brGuidePlayed = { id: "", set: {} }, brDuck = null;
   function brGuideGain() { const v = brNum(brPrefs().guideVol, 0.85); return 1.1 * v * v; }
   // Ambient bed runs through this node so the voice can gently duck it (scheduled on the audio clock, no JS timers).
@@ -2868,22 +2871,40 @@
     const get = (ext) => fetch(`./voice/${id}.${ext}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("HTTP " + r.status + " for " + id + "." + ext)))).then(dec);
     // 44.1 kHz AAC first (iOS-native), MP3 as a fallback
     return get("m4a").catch(() => get("mp3"))
-      .then((b) => { if (b && b.duration > 0.2) brGuideBufs[id] = b; else throw new Error("empty audio for " + id); })
-      .catch((e) => { brGuideErr = String((e && (e.message || e.name)) || e || "decode failed"); try { console.warn("[ARETE guide voice]", id, brGuideErr); } catch (_) {} });
+      .then((b) => { if (b && b.duration > 0.2) { brGuideBufs[id] = b; return b; } throw new Error("empty audio for " + id); })
+      .catch((e) => { brGuideErr = String((e && (e.message || e.name)) || e || "decode failed"); try { console.warn("[ARETE guide voice]", id, brGuideErr); } catch (_) {} return null; });
   }
-  function brGuideLoad() {
-    if (brGuideLoading) return brGuideLoading;
+  // One clip, resolved as soon as THAT clip is decoded (resolves null on failure; a failure can be retried right away).
+  function brGuideClip(id) {
+    if (brGuideBufs[id]) return Promise.resolve(brGuideBufs[id]);
+    if (brGuidePending[id]) return brGuidePending[id];
     if (!audioCtx) ensureAudio();
     const ctx = audioCtx;
-    if (!ctx) { brGuideState = "error"; brGuideErr = "Web Audio not available"; brGuideBtnSync(); return Promise.resolve(); }
+    if (!ctx) { brGuideState = "error"; brGuideErr = "Web Audio not available"; brGuideBtnSync(); return Promise.resolve(null); }
+    if (brGuideState !== "ready" || !Object.keys(brGuideBufs).length) { brGuideState = "loading"; brGuideBtnSync(); }
+    const pr = brGuideFetch(ctx, id).then((b) => {
+      delete brGuidePending[id];
+      if (b) { if (brGuideState !== "ready") { brGuideState = "ready"; brGuideErr = ""; } }
+      else if (!Object.keys(brGuideBufs).length) brGuideState = "error";
+      brGuideBtnSync();
+      return b;
+    });
+    brGuidePending[id] = pr;
+    return pr;
+  }
+  // Load everything: the opener/test clips first (each one usable the moment it decodes), then the rest.
+  // force = from a tap: retry right away even after a recent failure.
+  function brGuideLoad(force) {
+    if (brGuideLoading) return brGuideLoading;
     const need = BR_GUIDE_IDS.filter((id) => !brGuideBufs[id]);
     if (!need.length) { brGuideState = "ready"; return Promise.resolve(); }
-    if (brGuideLoadedAt && Date.now() - brGuideLoadedAt < 15000) return Promise.resolve(); // don't hammer when offline
-    brGuideState = "loading"; brGuideErr = ""; brGuideBtnSync();
+    // only throttle automatic retries when some clips already work (offline / partial failure)
+    if (!force && brGuideLoadedAt && Object.keys(brGuideBufs).length && Date.now() - brGuideLoadedAt < 15000) return Promise.resolve();
+    if (!force && brGuideLoadedAt && Date.now() - brGuideLoadedAt < 3000) return Promise.resolve();
     const rebuild = () => { try { if (brArmed && brSessionLive() && brPrefs().guide) brGuideBuild(); } catch (_) {} };
     const first = need.filter((id) => BR_GUIDE_FIRST.indexOf(id) >= 0), rest = need.filter((id) => BR_GUIDE_FIRST.indexOf(id) < 0);
-    brGuideLoading = Promise.all(first.map((id) => brGuideFetch(ctx, id)))
-      .then(() => { rebuild(); return Promise.all(rest.map((id) => brGuideFetch(ctx, id))); })
+    brGuideLoading = Promise.all(first.map((id) => brGuideClip(id).then((b) => { if (b) rebuild(); })))
+      .then(() => Promise.all(rest.map((id) => brGuideClip(id))))
       .then(() => {
         brGuideLoading = null; brGuideLoadedAt = Date.now();
         const have = BR_GUIDE_IDS.filter((id) => brGuideBufs[id]).length;
@@ -3016,10 +3037,18 @@
     if (Math.abs(drift) > 0.25) brGuideBuild();
   }
   // Play one clip now (from a tap), through the same AudioContext as the tones/ambient, so it mixes with music.
+  // Starts the moment THAT clip is decoded; keeps the context awake until it has finished speaking.
   function brGuidePreview(id, delay) {
-    const go = () => {
-      const b = brGuideBufs[id] || brGuideBufs.test, ctx = audioCtx;
-      if (!b || !ctx) { if (brGuideState === "error") toast("Guide voice couldn't load: " + (brGuideErr || "unknown error")); return; }
+    brGuideHoldUntil = Date.now() + 30000; // waiting for the clip: don't let anything suspend the context
+    const release = (afterMs) => {
+      brGuideHoldUntil = Date.now() + (afterMs || 0);
+      setTimeout(() => { if (!brSessionLive() && !brGuideBusy()) brMediaOff(); }, (afterMs || 0) + 200);
+    };
+    brGuideLoad(true); // the rest load in the background
+    brGuideClip(id).then((b) => {
+      b = b || brGuideBufs.test;
+      const ctx = audioCtx;
+      if (!b || !ctx) { release(0); toast("Guide voice couldn't load: " + (brGuideErr || "unknown error") + ". Tap Test voice to retry."); return; }
       const fire = () => {
         try {
           const g = ctx.createGain(); g.gain.value = Math.max(brGuideGain(), 0.35); g.connect(ctx.destination);
@@ -3027,20 +3056,19 @@
           const t = ctx.currentTime + (delay || 0.05); src.start(t);
           if (brDuck && brDuck.context === ctx) { brDuck.gain.setTargetAtTime(0.55, t, 0.1); brDuck.gain.setTargetAtTime(1, t + b.duration, 0.6); }
           src.onended = () => { try { g.disconnect(); } catch (_) {} };
-        } catch (e) { try { console.warn("[ARETE guide voice] preview", e); } catch (_) {} }
+          release(((delay || 0.05) + b.duration) * 1000 + 1500);
+        } catch (e) { release(0); try { console.warn("[ARETE guide voice] preview", e); } catch (_) {} }
       };
       if (ctx.state !== "running") { const pr = ctx.resume(); if (pr && pr.then) pr.then(fire).catch(fire); else fire(); } else fire();
-    };
-    if (brGuideBufs[id]) go(); else { const pr = brGuideLoad(); if (pr && pr.then) pr.then(go); else go(); }
+    });
   }
-  function brGuideTest() { brGuidePreview("test", 3.6); }
-  // Called from the tap that turns the guide on: unlock audio in the gesture, then speak right away.
+  function brGuideTest() { brGuidePreview("test", 0.1); }
+  // From the tap that turns the guide on (or Test voice): unlock audio synchronously in the gesture, then speak.
   function brGuideOnTap() {
     brMediaOn();
-    ensureAudio();
+    ensureAudio(); // resume() + silent buffer inside the tap (iOS unlock)
     brGuidePreview("test", 0.1);
     if (brSessionLive()) { brArmed = true; brWatchStart(); brGuideCheck(); }
-    else setTimeout(() => { if (!brSessionLive()) brMediaOff(); }, 9000);
   }
   function brGuideBtnSync() {
     const on = brPrefs().guide;
@@ -3142,12 +3170,12 @@
     const play = () => {
       const p = brPrefs(), v = Math.max(brCueGain(), 0.12);
       brTone(392, 523.25, 1.4, v); brTone(440, 440, 0.6, v * 0.6, 1.6); brTone(523.25, 392, 1.4, v, 2.4);
-      if (p.guide) brGuideTest();
+      if (p.guide) brGuidePreview("test", 0.2);
       if (p.voice) brSpeak("Breathe in", true);
     };
     if (pr && pr.then) pr.then(play).catch(() => play());
     else play();
-    if (!brSessionLive()) setTimeout(brMediaOff, brPrefs().guide ? 8000 : 4500);
+    if (!brSessionLive()) setTimeout(brMediaOff, 4500); // brMediaOff won't suspend while a guide preview is pending/playing
     setTimeout(() => toast(audioCtx && audioCtx.state === "running" ? "Test played. If silent: raise media volume with the side buttons." : "Audio is blocked. Tap Test sound again."), 300);
   }
   function brOnPref(el) {
@@ -3178,7 +3206,7 @@
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.musicVol * 100)}" data-br-vol="musicVol" aria-label="Music volume">
         <label class="br-check"><input type="checkbox" data-br-pref="tones"${pr.tones ? " checked" : ""}> Breath tones (rise · level · fall)</label>
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.cueVol * 100)}" data-br-vol="cueVol" aria-label="Cue volume">
-        <label class="br-check"><input type="checkbox" data-br-pref="guide"${pr.guide ? " checked" : ""}> Guide voice (calm male voice, mixes with your music)</label>
+        <div class="br-guide-row"><label class="br-check"><input type="checkbox" data-br-pref="guide"${pr.guide ? " checked" : ""}> Guide voice (calm male voice, mixes with your music)</label><button type="button" class="mt-btn br-test-voice" data-br-guide-test>Test voice</button></div>
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.guideVol * 100)}" data-br-vol="guideVol" aria-label="Guide voice volume">
         <p class="br-note br-guide-status" data-br-guide-status hidden></p>
         <label class="br-check"><input type="checkbox" data-br-pref="voice"${pr.voice ? " checked" : ""}${say ? "" : " disabled"}> Spoken counts (device voice; can pause music on iPhone)</label>
@@ -3870,6 +3898,7 @@
     });
     document.addEventListener("click", (e) => {
       if (e.target.closest && e.target.closest("[data-br-test]")) { brTestSound(); return; }
+      if (e.target.closest && e.target.closest("[data-br-guide-test]")) { brGuideOnTap(); return; }
       if (brRun && !brRun.done && state.screen === "breathrun" && !e.target.closest("[data-br-run]")) brAudioKick();
     });
     document.addEventListener("input", (e) => { const r = e.target.closest && e.target.closest("[data-br-vol]"); if (r) brOnVol(r); });
