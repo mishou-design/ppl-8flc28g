@@ -1606,7 +1606,7 @@
     showHeld(q, a);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
-        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=31", badge: "./icon-192.png?v=31" };
+        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=32", badge: "./icon-192.png?v=32" };
         if (navigator.serviceWorker && navigator.serviceWorker.ready) {
           navigator.serviceWorker.ready.then((reg) => reg.showNotification("You held the line.", opts)).catch(() => {});
         }
@@ -1823,7 +1823,7 @@
   function swNotify(title, opts) {
     try {
       if (!("Notification" in window) || Notification.permission !== "granted" || !navigator.serviceWorker) return;
-      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=31", badge: "./icon-192.png?v=31" }, opts))).catch(() => {});
+      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=32", badge: "./icon-192.png?v=32" }, opts))).catch(() => {});
     } catch (_) {}
   }
   function ciSchedule() {
@@ -1839,7 +1839,7 @@
           if (!c.enabled[k.id]) return;
           const ts = base.getTime() + dd * 86400000 + hm(c.times[k.id]) * 60000;
           if (ts <= Date.now() + 30000) return;
-          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=31", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
+          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=32", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
         });
       }).catch(() => {});
     } catch (_) {}
@@ -2854,6 +2854,8 @@
   const BR_GUIDE_IDS = ["open1", "open2", "open_easy", "sauna1", "sauna2", "set1", "set2", "set3", "m_t1", "m_t2", "m_t3", "m_t4", "m_t5a", "m_t5b", "m_gen", "m_hold",
     "cool1", "cool_easy", "cool2", "cool3", "close", "test"].concat(BR_GUIDE_MIND);
   const brGuideBufs = {};
+  let brGuideState = "idle", brGuideErr = ""; // idle | loading | ready | error (shown in the session UI)
+  const BR_GUIDE_FIRST = ["test", "open1", "open_easy", "open2"]; // decoded first so the session opens with a voice line fast
   let brGuideLoading = null, brGuideLoadedAt = 0, brGuideSched = null, brGuidePlayed = { id: "", set: {} }, brDuck = null;
   function brGuideGain() { const v = brNum(brPrefs().guideVol, 0.85); return 1.1 * v * v; }
   // Ambient bed runs through this node so the voice can gently duck it (scheduled on the audio clock, no JS timers).
@@ -2861,15 +2863,35 @@
     if (!brDuck || brDuck.context !== ctx) { brDuck = ctx.createGain(); brDuck.gain.value = 1; brDuck.connect(ctx.destination); }
     return brDuck;
   }
+  function brGuideFetch(ctx, id) {
+    const dec = (ab) => new Promise((res, rej) => { try { const pr = ctx.decodeAudioData(ab, res, rej); if (pr && pr.catch) pr.catch(rej); } catch (e) { rej(e); } });
+    const get = (ext) => fetch(`./voice/${id}.${ext}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("HTTP " + r.status + " for " + id + "." + ext)))).then(dec);
+    // 44.1 kHz AAC first (iOS-native), MP3 as a fallback
+    return get("m4a").catch(() => get("mp3"))
+      .then((b) => { if (b && b.duration > 0.2) brGuideBufs[id] = b; else throw new Error("empty audio for " + id); })
+      .catch((e) => { brGuideErr = String((e && (e.message || e.name)) || e || "decode failed"); try { console.warn("[ARETE guide voice]", id, brGuideErr); } catch (_) {} });
+  }
   function brGuideLoad() {
     if (brGuideLoading) return brGuideLoading;
+    if (!audioCtx) ensureAudio();
     const ctx = audioCtx;
+    if (!ctx) { brGuideState = "error"; brGuideErr = "Web Audio not available"; brGuideBtnSync(); return Promise.resolve(); }
     const need = BR_GUIDE_IDS.filter((id) => !brGuideBufs[id]);
-    if (!ctx || !need.length) return Promise.resolve();
-    if (brGuideLoadedAt && Date.now() - brGuideLoadedAt < 20000) return Promise.resolve(); // don't hammer when offline
-    const dec = (ab) => new Promise((res, rej) => { try { const pr = ctx.decodeAudioData(ab, res, rej); if (pr && pr.catch) pr.catch(rej); } catch (e) { rej(e); } });
-    brGuideLoading = Promise.all(need.map((id) => fetch(`./voice/${id}.mp3`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))).then(dec).then((b) => { brGuideBufs[id] = b; }).catch(() => {})))
-      .then(() => { brGuideLoading = null; brGuideLoadedAt = Date.now(); try { if (brArmed && brSessionLive() && brPrefs().guide) brGuideBuild(); } catch (_) {} });
+    if (!need.length) { brGuideState = "ready"; return Promise.resolve(); }
+    if (brGuideLoadedAt && Date.now() - brGuideLoadedAt < 15000) return Promise.resolve(); // don't hammer when offline
+    brGuideState = "loading"; brGuideErr = ""; brGuideBtnSync();
+    const rebuild = () => { try { if (brArmed && brSessionLive() && brPrefs().guide) brGuideBuild(); } catch (_) {} };
+    const first = need.filter((id) => BR_GUIDE_FIRST.indexOf(id) >= 0), rest = need.filter((id) => BR_GUIDE_FIRST.indexOf(id) < 0);
+    brGuideLoading = Promise.all(first.map((id) => brGuideFetch(ctx, id)))
+      .then(() => { rebuild(); return Promise.all(rest.map((id) => brGuideFetch(ctx, id))); })
+      .then(() => {
+        brGuideLoading = null; brGuideLoadedAt = Date.now();
+        const have = BR_GUIDE_IDS.filter((id) => brGuideBufs[id]).length;
+        brGuideState = have ? "ready" : "error";
+        if (!have && !brGuideErr) brGuideErr = "no clips loaded";
+        brGuideBtnSync(); try { brSndState(); } catch (_) {}
+        rebuild();
+      });
     return brGuideLoading;
   }
   function brHash(str) { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return Math.abs(h); }
@@ -2902,6 +2924,7 @@
       }
       const slots = [];
       for (let t = start + 2000; t <= end - 25000; t += gap) slots.push(t);
+      if (i === 0 && slots.length) slots[0] = 1000; // opening line right away, not snapped to an exhale
       if (!slots.length && g.sec >= 20) slots.push(start + 2000);
       if (i === last) {
         while (slots.length && slots[slots.length - 1] > end - 50000) slots.pop();
@@ -2910,7 +2933,7 @@
       slots.forEach((t, k) => {
         let id = q.length ? q.shift() : mind();
         if (i === last && k === slots.length - 1) id = "cool3";
-        plan.push({ el: t, id, seg: i });
+        plan.push({ el: t, id, seg: i, exact: i === 0 && k === 0, early: i === 0 && k === 0 });
       });
       if (i === last) plan.push({ el: end - 14000, id: "close", seg: i, exact: true });
       start = end;
@@ -2959,7 +2982,7 @@
     const ctx = audioCtx;
     if (!brArmed || !brSessionLive() || !ctx || ctx.state !== "running" || !brPrefs().guide) return;
     if (BR_GUIDE_IDS.some((id) => !brGuideBufs[id])) brGuideLoad();
-    if (brGuideLoading || !Object.keys(brGuideBufs).length) return; // still loading; brGuideLoad() rebuilds when done
+    if (!Object.keys(brGuideBufs).length) return; // nothing decoded yet; brGuideLoad() rebuilds as clips arrive
     try {
       if (brGuidePlayed.id !== brRun.id) brGuidePlayed = { id: brRun.id, set: {} };
       const bus = ctx.createGain(); bus.gain.value = brGuideGain(); bus.connect(ctx.destination);
@@ -2971,7 +2994,7 @@
         const key = n + ":" + x.id, buf = brGuideBufs[x.id];
         if (!buf || brGuidePlayed.set[key]) return;
         const el = x.exact ? x.el : brGuideSnap(brRun, x.el, x.seg);
-        if (el < elNow - 6000) return;                 // long past: skip (no catch-up storm after a gap)
+        if (el < elNow - (x.early ? 25000 : 6000)) return; // long past: skip (no catch-up storm); the opener may run late
         if (el + buf.duration * 1000 > total) return;  // never run past the closing chime
         let t = ctxNow + (el - elNow) / 1000;
         t = Math.max(t, busyUntil + 0.4, ctxNow + 0.12);
@@ -2992,24 +3015,44 @@
     const drift = (ctx.currentTime - brGuideSched.anchorCtx) - (brElapsed() - brGuideSched.anchorEl) / 1000;
     if (Math.abs(drift) > 0.25) brGuideBuild();
   }
-  function brGuideTest() {
-    const ctx = audioCtx;
-    if (!ctx) return;
-    const play = () => {
-      const b = brGuideBufs.test;
-      if (!b || !audioCtx) return;
-      try { const g = audioCtx.createGain(); g.gain.value = Math.max(brGuideGain(), 0.3); g.connect(audioCtx.destination); const s = audioCtx.createBufferSource(); s.buffer = b; s.connect(g); s.start(audioCtx.currentTime + 3.6); } catch (_) {}
+  // Play one clip now (from a tap), through the same AudioContext as the tones/ambient, so it mixes with music.
+  function brGuidePreview(id, delay) {
+    const go = () => {
+      const b = brGuideBufs[id] || brGuideBufs.test, ctx = audioCtx;
+      if (!b || !ctx) { if (brGuideState === "error") toast("Guide voice couldn't load: " + (brGuideErr || "unknown error")); return; }
+      const fire = () => {
+        try {
+          const g = ctx.createGain(); g.gain.value = Math.max(brGuideGain(), 0.35); g.connect(ctx.destination);
+          const src = ctx.createBufferSource(); src.buffer = b; src.connect(g);
+          const t = ctx.currentTime + (delay || 0.05); src.start(t);
+          if (brDuck && brDuck.context === ctx) { brDuck.gain.setTargetAtTime(0.55, t, 0.1); brDuck.gain.setTargetAtTime(1, t + b.duration, 0.6); }
+          src.onended = () => { try { g.disconnect(); } catch (_) {} };
+        } catch (e) { try { console.warn("[ARETE guide voice] preview", e); } catch (_) {} }
+      };
+      if (ctx.state !== "running") { const pr = ctx.resume(); if (pr && pr.then) pr.then(fire).catch(fire); else fire(); } else fire();
     };
-    if (brGuideBufs.test) play(); else { const pr = brGuideLoad(); if (pr && pr.then) pr.then(play); }
+    if (brGuideBufs[id]) go(); else { const pr = brGuideLoad(); if (pr && pr.then) pr.then(go); else go(); }
+  }
+  function brGuideTest() { brGuidePreview("test", 3.6); }
+  // Called from the tap that turns the guide on: unlock audio in the gesture, then speak right away.
+  function brGuideOnTap() {
+    brMediaOn();
+    ensureAudio();
+    brGuidePreview("test", 0.1);
+    if (brSessionLive()) { brArmed = true; brWatchStart(); brGuideCheck(); }
+    else setTimeout(() => { if (!brSessionLive()) brMediaOff(); }, 9000);
   }
   function brGuideBtnSync() {
     const on = brPrefs().guide;
-    document.querySelectorAll("[data-br-guide]").forEach((b) => { b.textContent = "Guide voice · " + (on ? "On" : "Off"); b.setAttribute("aria-pressed", on ? "true" : "false"); b.classList.toggle("on", on); });
+    const tail = !on ? "" : brGuideState === "loading" ? " · loading" : brGuideState === "error" ? " · couldn't load" : "";
+    document.querySelectorAll("[data-br-guide]").forEach((b) => { b.textContent = "Guide voice · " + (on ? "On" : "Off") + tail; b.setAttribute("aria-pressed", on ? "true" : "false"); b.classList.toggle("on", on); });
+    const msg = on && brGuideState === "error" ? "Guide voice couldn't load (" + (brGuideErr || "unknown") + "). Check your connection, then tap Test sound." : "";
+    document.querySelectorAll("[data-br-guide-status]").forEach((el) => { el.textContent = msg; el.hidden = !msg; });
   }
   function brSetGuide(on) {
     const p = brPrefs(); p.guide = !!on; brSavePrefs(p);
     document.querySelectorAll('[data-br-pref="guide"]').forEach((x) => { x.checked = !!on; });
-    if (on && brSessionLive() && brArmed) { ensureAudio(); brGuideLoad(); brGuideCheck(); }
+    if (on) brGuideOnTap();
     else brGuideClear();
     brGuideBtnSync(); brSndState();
   }
@@ -3114,7 +3157,7 @@
     if (el.checked && live && brArmed) ensureAudio();
     if (k === "music" && live) { if (el.checked) { brMediaOn(); brAmbStart(); } else brAmbStop(1); }
     if (k === "tones") { if (el.checked && live && brArmed) brSchedCheck(); else brSchedClear(); }
-    if (k === "guide") { if (el.checked && live && brArmed) { brGuideLoad(); brGuideCheck(); } else brGuideClear(); brGuideBtnSync(); }
+    if (k === "guide") { if (el.checked) brGuideOnTap(); else brGuideClear(); brGuideBtnSync(); }
     if (k === "voice" && !el.checked) { try { if (brCanSpeak()) speechSynthesis.cancel(); } catch (_) {} }
     if (k === "haptics" && el.checked) vibrate(30);
     document.querySelectorAll(`[data-br-pref="${k}"]`).forEach((x) => { x.checked = el.checked; });
@@ -3137,6 +3180,7 @@
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.cueVol * 100)}" data-br-vol="cueVol" aria-label="Cue volume">
         <label class="br-check"><input type="checkbox" data-br-pref="guide"${pr.guide ? " checked" : ""}> Guide voice (calm male voice, mixes with your music)</label>
         <input class="br-range" type="range" min="0" max="100" step="5" value="${Math.round(pr.guideVol * 100)}" data-br-vol="guideVol" aria-label="Guide voice volume">
+        <p class="br-note br-guide-status" data-br-guide-status hidden></p>
         <label class="br-check"><input type="checkbox" data-br-pref="voice"${pr.voice ? " checked" : ""}${say ? "" : " disabled"}> Spoken counts (device voice; can pause music on iPhone)</label>
         <label class="br-check"><input type="checkbox" data-br-pref="haptics"${pr.haptics && hap ? " checked" : ""}${hap ? "" : " disabled"}> Haptic pulse${hap ? "" : " (not available on this device)"}</label>
         <button type="button" class="mt-btn br-test" data-br-test>Test sound</button>
@@ -3583,7 +3627,7 @@
           <div class="br-snd-state" id="br-snd-state" aria-live="off"></div>
           <details class="br-sound-wrap"><summary>Sound &amp; voice</summary>${brSoundHtml(pr)}</details>
           <p class="br-safety">${esc(BR_SAFETY)} 15:00 is a ceiling, not a target.</p>
-        </div>`;
+        </div>`;  brGuideBtnSync();
     }
     const st = brStatus();
     if (st) brPaintText(st);
