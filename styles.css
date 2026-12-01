@@ -1255,8 +1255,6 @@ body.ci-open { overflow: hidden; }
 .br-range::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.25); }
 .br-range::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--god); border: 2px solid #0b0e12; }
 .br-test { margin-top: 12px; width: 100%; min-height: 44px; }
-.br-guide-btn { width: 100%; min-height: 44px; letter-spacing: 0.14em; text-transform: uppercase; font-size: 0.74rem; color: var(--text-muted); }
-.br-guide-btn.on { color: var(--god); border-color: color-mix(in srgb, var(--god) 50%, transparent); box-shadow: 0 0 12px color-mix(in srgb, var(--god) 18%, transparent); }
 .br-snd-state { font-size: 0.72rem; letter-spacing: 0.12em; color: var(--text-muted); min-height: 1.1em; }
 .br-check input:disabled + * , .br-check:has(input:disabled) { opacity: 0.55; }
 .br-safety { font-size: 0.74rem; color: var(--text-muted); max-width: 340px; }
@@ -1271,6 +1269,3 @@ body.ci-open { overflow: hidden; }
 .br-rate .btn-heavy { margin-top: 0; }
 .br-rate .mt-btn { min-height: 48px; }
 @media (prefers-reduced-motion: reduce) { .br-live-dot, .br-advance { animation: none; } }
-.br-guide-row { display: flex; align-items: center; gap: 10px; }
-.br-guide-row .br-check { flex: 1 1 auto; min-width: 0; }
-.br-test-voice { flex: 0 0 auto; margin-top: 12px; min-height: 40px; padding: 0 12px; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--god); border-color: color-mix(in srgb, var(--god) 50%, transparent); }
