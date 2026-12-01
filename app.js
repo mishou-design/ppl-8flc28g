@@ -1606,7 +1606,7 @@
     showHeld(q, a);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
-        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=33", badge: "./icon-192.png?v=33" };
+        const opts = { body: "\u201C" + q + "\u201D \u2014 " + a, tag: "arete-held", icon: "./icon-192.png?v=34", badge: "./icon-192.png?v=34" };
         if (navigator.serviceWorker && navigator.serviceWorker.ready) {
           navigator.serviceWorker.ready.then((reg) => reg.showNotification("You held the line.", opts)).catch(() => {});
         }
@@ -1823,7 +1823,7 @@
   function swNotify(title, opts) {
     try {
       if (!("Notification" in window) || Notification.permission !== "granted" || !navigator.serviceWorker) return;
-      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=33", badge: "./icon-192.png?v=33" }, opts))).catch(() => {});
+      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, Object.assign({ icon: "./icon-192.png?v=34", badge: "./icon-192.png?v=34" }, opts))).catch(() => {});
     } catch (_) {}
   }
   function ciSchedule() {
@@ -1839,7 +1839,7 @@
           if (!c.enabled[k.id]) return;
           const ts = base.getTime() + dd * 86400000 + hm(c.times[k.id]) * 60000;
           if (ts <= Date.now() + 30000) return;
-          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=33", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
+          reg.showNotification("ARETE · " + k.label, { body: "Check-in due. Tap to open.", tag: "arete-ci-" + k.id + "-" + dd, icon: "./icon-192.png?v=34", data: { url: "./#checkin" }, showTrigger: new TimestampTrigger(ts) }).catch(() => {});
         });
       }).catch(() => {});
     } catch (_) {}
@@ -2846,7 +2846,7 @@
   }
 
   // ---- guide voice (Aeolus) ----
-  // A calm, pre-recorded male voice (Piper "joe" voice, generated offline into ./voice/*.mp3).
+  // A calm, pre-recorded male voice (Kokoro-82M "am_michael", generated offline into ./voice/*.m4a + .mp3).
   // Clips are decoded into AudioBuffers and scheduled on the SAME AudioContext clock as the breath tones, so they
   // mix with the user's music (ambient audio session, no media element, no Now Playing) and keep going when the
   // app is backgrounded, exactly like the tones and ambient bed. Never speechSynthesis for this.
@@ -2868,7 +2868,7 @@
   }
   function brGuideFetch(ctx, id) {
     const dec = (ab) => new Promise((res, rej) => { try { const pr = ctx.decodeAudioData(ab, res, rej); if (pr && pr.catch) pr.catch(rej); } catch (e) { rej(e); } });
-    const get = (ext) => fetch(`./voice/${id}.${ext}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("HTTP " + r.status + " for " + id + "." + ext)))).then(dec);
+    const get = (ext) => fetch(`./voice/${id}.${ext}?v=34`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("HTTP " + r.status + " for " + id + "." + ext)))).then(dec);
     // 44.1 kHz AAC first (iOS-native), MP3 as a fallback
     return get("m4a").catch(() => get("mp3"))
       .then((b) => { if (b && b.duration > 0.2) { brGuideBufs[id] = b; return b; } throw new Error("empty audio for " + id); })
